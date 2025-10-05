@@ -1,0 +1,56 @@
+# bento/config.yaml
+# Minimal Bento pipeline:
+# - Input: NATS subject "ingest.events"
+# - Enrich: add timestamps/partition fields
+# - Outputs: Postgres insert/upsert; MinIO S3 JSONL (partitioned by time)
+#
+# NOTE: Bento syntax is Benthos-compatible in many cases. Adjust if your Bento version differs.
+
+input:
+  nats:
+    urls: [ "nats://nats:4222" ]
+    subject: ingest.events
+    queue: etl_group
+    tls:
+      enabled: false
+
+pipeline:
+  processors:
+    - bloblang: |
+        root = this
+        meta.ingested_at = now()
+        meta.partition = now().format_timestamp("year=%Y/month=%m/day=%d/hour=%H","UTC")
+        meta.event_key = this.id.or(uuid_v4())
+
+output:
+  broker:
+    pattern: fan_out
+    outputs:
+      # --- Postgres curated sink ---
+      - sql_insert:
+          driver: postgres
+          dsn: "postgres://${PG_USER}:${PG_PASS}@postgres:5432/${PG_DB}?sslmode=disable"
+          table: events
+          columns: [ "event_id", "event_time", "event_type", "payload_json" ]
+          args_mapping: |
+            root = [
+              this.meta.event_key,
+              now(),
+              this.type.or("unknown"),
+              json().string()
+            ]
+          init_files: []   # Bento may ignore; schema is created by db/init.sql
+      # --- MinIO S3 lake sink (JSONL) ---
+      - aws_s3:
+          bucket: datalake
+          path: '${! json("meta.partition") }/${! uuid_v4() }.jsonl'
+          content_type: application/x-ndjson
+          region: us-east-1
+          endpoint: http://minio:9000
+          credentials:
+            id: "${MINIO_ACCESS_KEY:minio}"
+            secret: "${MINIO_SECRET_KEY:minio12345}"
+          # Batching to reduce small object count (tune to taste)
+          batching:
+            count: 10
+            period: "10s"

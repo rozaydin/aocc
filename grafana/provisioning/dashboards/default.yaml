@@ -1,0 +1,9 @@
+# grafana/provisioning/dashboards/default.yml
+apiVersion: 1
+providers:
+  - name: Pi Overview
+    type: file
+    disableDeletion: false
+    editable: true
+    options:
+      path: /etc/grafana/provisioning/dashboards

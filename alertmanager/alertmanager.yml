@@ -1,0 +1,25 @@
+# alertmanager/alertmanager.yml
+route:
+  receiver: default
+  group_by: ["alertname", "job"]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 2h
+
+receivers:
+  - name: default
+    # Choose ONE of the following, and remove/keep placeholders:
+
+    # Example: Email (fill in your SMTP details)
+    email_configs:
+      - to: "you@example.com"
+        from: "alerts@example.com"
+        smarthost: "smtp.example.com:587"
+        auth_username: "alerts@example.com"
+        auth_identity: "alerts@example.com"
+        auth_password: "YOUR_SMTP_PASSWORD"
+        require_tls: true
+
+    # Example: Webhook
+    # webhook_configs:
+    #   - url: "http://your-internal-webhook:9000/alerts"

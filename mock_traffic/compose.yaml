@@ -1,0 +1,22 @@
+version: '3.8'
+
+services:
+  mockoon:
+    image: mockoon/cli:latest
+    container_name: mockoon
+    command: ["--data", "/data/mock-api.json"]
+    ports:
+      - "3001:3000"  # Mockoon default port, mapped to 3001 to avoid conflict with Grafana
+      - "3002:3001"  # Additional mock environment if needed
+    volumes:
+      - ./data:/data
+      - ./logs:/logs
+    environment:
+      - MOCKOON_LOG_LEVEL=info
+    restart: unless-stopped
+    networks:
+      - mock-network
+
+networks:
+  mock-network:
+    driver: bridge

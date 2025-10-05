@@ -1,0 +1,41 @@
+# prometheus/alerts/core.yml
+groups:
+- name: core
+  rules:
+  - alert: TargetDown
+    expr: up == 0
+    for: 2m
+    labels:
+      severity: warning
+    annotations:
+      summary: "Scrape target down"
+      description: "Target {{ $labels.job }} on {{ $labels.instance }} is down."
+
+  - alert: HighContainerCPU
+    # ~70% total CPU across containers by service label (tune for Pi)
+    expr: sum by (container_label_com_docker_compose_service) (rate(container_cpu_usage_seconds_total[2m])) > 0.7
+    for: 5m
+    labels:
+      severity: warning
+    annotations:
+      summary: "High CPU in {{ $labels.container_label_com_docker_compose_service }}"
+      description: "Container CPU >70% for 5m."
+
+  - alert: HighContainerMemoryRSS
+    # ~1.5 GiB RSS per service (tune for your Pi workload)
+    expr: sum by (container_label_com_docker_compose_service) (container_memory_rss) > 1.5e9
+    for: 5m
+    labels:
+      severity: warning
+    annotations:
+      summary: "High memory in {{ $labels.container_label_com_docker_compose_service }}"
+      description: "Container RSS > ~1.5GB for 5m."
+
+  - alert: PostgresExporterDown
+    expr: up{job="postgres"} == 0
+    for: 2m
+    labels:
+      severity: critical
+    annotations:
+      summary: "Postgres exporter down"
+      description: "No metrics from Postgres exporter."

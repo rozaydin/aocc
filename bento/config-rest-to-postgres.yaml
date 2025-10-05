@@ -1,0 +1,196 @@
+# Bento configuration for REST API to PostgreSQL pipeline
+# This consumes data from a REST API endpoint and writes to PostgreSQL
+
+input:
+  http_client:
+    url: http://mockoon:3001/events  # Points to the Mockoon mock API
+    verb: GET
+    rate_limit: "1/s"  # Poll once per second
+    headers:
+      Content-Type: application/json
+    retries: 3
+    timeout: 5s
+
+pipeline:
+  processors:
+    # Parse the JSON response
+    - mapping: |
+        root = this
+        meta.timestamp = now()
+        meta.source = "rest_api"
+
+    # Add additional fields or transformations
+    - mapping: |
+        root.event_id = if this.id == null { uuid_v4() } else { this.id }
+        root.event_type = if this.type == null { "api_event" } else { this.type }
+        root.event_data = this
+        root.created_at = meta.timestamp
+        root.source = meta.source
+
+output:
+  sql_insert:
+    driver: postgres
+    dsn: postgres://etl:etlpass@postgres:5432/etl?sslmode=disable
+    table: events
+    columns:
+      - event_id
+      - event_type
+      - event_data
+      - created_at
+    args_mapping: |
+      root = [
+        this.event_id,
+        this.event_type,
+        this.event_data.format_json(),
+        this.created_at
+      ]
+    max_in_flight: 10
+    batching:
+      count: 100
+      period: 5s
+
+# Alternative configuration using generators for continuous data
+---
+# This version generates synthetic data and writes to PostgreSQL
+input:
+  generate:
+    interval: 1s
+    count: 0  # 0 means infinite
+    mapping: |
+      root.id = uuid_v4()
+      root.type = ["order", "payment", "shipment", "return"].index(random_int() % 4)
+      root.amount = random_int() % 10000
+      root.customer_id = "cust_" + random_int(seed: timestamp_unix_nano()).string()
+      root.timestamp = now()
+
+pipeline:
+  processors:
+    - mapping: |
+        root.event_id = this.id
+        root.event_type = this.type
+        root.event_data = this
+        root.created_at = now()
+
+output:
+  sql_insert:
+    driver: postgres
+    dsn: postgres://etl:etlpass@postgres:5432/etl?sslmode=disable
+    table: events
+    columns:
+      - event_id
+      - event_type
+      - event_data
+      - created_at
+    args_mapping: |
+      root = [
+        this.event_id,
+        this.event_type,
+        this.event_data.format_json(),
+        this.created_at
+      ]
+    max_in_flight: 10
+    batching:
+      count: 100
+      period: 5s
+
+---
+# Advanced configuration with multiple REST endpoints and fallback
+input:
+  broker:
+    inputs:
+      # Primary API endpoint
+      - http_client:
+          url: http://mockoon:3000/events
+          verb: GET
+          rate_limit: "2/s"
+          headers:
+            Content-Type: application/json
+          successful_on: [200]
+          drop_on: [404]
+
+      # Secondary API endpoint for metrics
+      - http_client:
+          url: http://mockoon:3000/metrics
+          verb: GET
+          rate_limit: "1/m"  # Once per minute
+          headers:
+            Content-Type: application/json
+          successful_on: [200]
+
+      # Webhook receiver (if you want to receive POSTs)
+      - http_server:
+          address: 0.0.0.0:8090
+          path: /webhook
+          allowed_verbs:
+            - POST
+          sync_response:
+            status: 200
+            headers:
+              Content-Type: application/json
+            metadata_filter:
+              exclude_prefixes: ["http_"]
+
+pipeline:
+  processors:
+    # Determine source and structure data accordingly
+    - switch:
+        - check: meta("http_server_path") == "/webhook"
+          processors:
+            - mapping: |
+                root.event_id = uuid_v4()
+                root.event_type = "webhook"
+                root.event_data = this
+                root.created_at = now()
+
+        - check: this.exists("events_processed")
+          processors:
+            - mapping: |
+                root.event_id = uuid_v4()
+                root.event_type = "metrics"
+                root.event_data = this
+                root.created_at = now()
+
+        - processors:
+            - mapping: |
+                root.event_id = if this.id == null { uuid_v4() } else { this.id }
+                root.event_type = if this.type == null { "api_event" } else { this.type }
+                root.event_data = this
+                root.created_at = now()
+
+output:
+  fallback:
+    - sql_insert:
+        driver: postgres
+        dsn: postgres://etl:etlpass@postgres:5432/etl?sslmode=disable
+        table: events
+        columns:
+          - event_id
+          - event_type
+          - event_data
+          - created_at
+        args_mapping: |
+          root = [
+            this.event_id,
+            this.event_type,
+            this.event_data.format_json(),
+            this.created_at
+          ]
+        max_in_flight: 10
+        batching:
+          count: 100
+          period: 5s
+
+    # Fallback to stdout if DB fails
+    - stdout:
+        codec: json_lines
+
+# Metrics and logging
+metrics:
+  prometheus:
+    address: 0.0.0.0:4195
+    path: /metrics
+
+logger:
+  level: INFO
+  format: json
+  add_timestamp: true
